@@ -19,7 +19,6 @@ unsigned long microsInContext;
 unsigned long microsElapsed;
 int timesMicrosElapsed;
 int yolo = 0;
-bool printed = false;
 bool initialReadIf = false;
 int initRead;
 unsigned long initTime;
@@ -38,6 +37,7 @@ void setup(){
     pinMode(inputPin, INPUT);
     pinMode(outputPin, OUTPUT);
     Serial.begin(115200);
+    Serial.println("unc ready: s=start, x=stop, p=print, n <count>");
 }
 
 void timing(){
@@ -133,10 +133,42 @@ void isCapturing(){
     }
 }
 
-void loop(){
-    if (thecaptured == false){
-        isCapturing();
+void takeinSerial(){
+    if (Serial.available() == 0){
+        return;
     }
 
+    char ting = Serial.read();
+    
+    if (thecaptured == false){
+        reasonStop = "STOPPED";
+        thecaptured = true;
+        printTing();
+    }
+
+    switch (ting) {
+        case 's':
+            yolo = 0;
+            initialReadIf = false;
+            sTime = micros();
+            thecaptured = false;
+            Serial.printf("Capturing ...\n");
+            isCapturing();
+            Serial.printf("Done!\n");
+            break;
+        case 'd':
+            printTing();
+            break;
+        case 'n':
+            int newTar = Serial.parseInt();
+            if (newTar >= 1 && newTar <= maxEnv) {
+            tarEnv = newTar;
+            }
+            break;
+    }
+}
+
+void loop(){
+    takeinSerial();
 }
 
