@@ -28,7 +28,7 @@ unsigned long betweenEvents;
 unsigned long timeHappened[maxEnv];
 int levelItsAt[maxEnv];
 int tarEnv = 20;
-bool thecaptured = false;
+bool thecaptured = true;
 const char* reasonStop = "NONE";
 unsigned long sTime = 0;
 unsigned long timeoutTime = 5000000UL;
@@ -117,23 +117,20 @@ void printTing(){
 }
 
 void isCapturing(){
-    if (yolo < tarEnv){
-        makeSig();
-        capture();
-    }
-
-    if (micros() - sTime >= timeoutTime){
+    if(yolo >= tarEnv ){
+        reasonStop = "FULL";
+        printTing();
+        thecaptured = true;
+    } else if (micros() - sTime >= timeoutTime){
         reasonStop = "TIMEOUT";
         printTing();
         thecaptured = true;
     }
 
-    if(yolo >= tarEnv ){
-        reasonStop = "FULL";
-        printTing();
-        thecaptured = true;
+    if (yolo < tarEnv){
+        makeSig();
+        capture();
     }
-    
 }
 
 void loop(){
