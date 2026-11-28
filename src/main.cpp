@@ -153,6 +153,7 @@ void takeinSerial(){
                 break;
             case 'p':
                 printTing();
+                Serial.println("Printed! Awaiting Command");
                 break;
             case 'n': {
                 int newTar = Serial.parseInt();
