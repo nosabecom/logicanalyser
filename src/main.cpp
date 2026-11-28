@@ -117,19 +117,20 @@ void printTing(){
 }
 
 void isCapturing(){
-    if(yolo >= tarEnv ){
-        reasonStop = "FULL";
-        printTing();
-        thecaptured = true;
-    } else if (micros() - sTime >= timeoutTime){
+    if (micros() - sTime >= timeoutTime){
         reasonStop = "TIMEOUT";
-        printTing();
         thecaptured = true;
+        Serial.printf("Timed out! Awaiting Command\n");
+        return;
     }
-
+    
     if (yolo < tarEnv){
         makeSig();
         capture();
+    } else if(yolo >= tarEnv){
+        reasonStop = "FULL";
+        thecaptured = true;
+        Serial.printf("Done! Awaiting Command\n");
     }
 }
 
@@ -140,35 +141,44 @@ void takeinSerial(){
 
     char ting = Serial.read();
     
-    if (thecaptured == false){
-        reasonStop = "STOPPED";
-        thecaptured = true;
-        printTing();
-    }
-
-    switch (ting) {
-        case 's':
-            yolo = 0;
-            initialReadIf = false;
-            sTime = micros();
-            thecaptured = false;
-            Serial.printf("Capturing ...\n");
-            isCapturing();
-            Serial.printf("Done!\n");
-            break;
-        case 'd':
-            printTing();
-            break;
-        case 'n':
-            int newTar = Serial.parseInt();
-            if (newTar >= 1 && newTar <= maxEnv) {
-            tarEnv = newTar;
+    if (thecaptured == true){
+        switch (ting) {
+            case 's':
+                Serial.println("Capturing...\n");
+                yolo = 0;
+                initialReadIf = false;
+                sTime = micros();
+                thecaptured = false;
+                reasonStop = "NONE";
+                break;
+            case 'p':
+                printTing();
+                break;
+            case 'n': {
+                int newTar = Serial.parseInt();
+                if (newTar >= 1 && newTar <= maxEnv) {
+                tarEnv = newTar;
+                }
+                break;
             }
-            break;
+        }
+    } else {
+        switch (ting) {
+            case 'x':
+                reasonStop = "STOPPED";
+                thecaptured = true;
+                printTing();
+                break;
+            default:
+                break;
+        }
     }
 }
 
 void loop(){
     takeinSerial();
+    if(thecaptured == false){
+        isCapturing();
+    }
 }
 
