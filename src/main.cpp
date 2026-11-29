@@ -31,16 +31,18 @@ bool thecaptured = true;
 const char* reasonStop = "NONE";
 unsigned long sTime = 0;
 unsigned long timeoutTime = 5000000UL;
+unsigned long timeoutSecs = timeoutTime / 1000000UL;
 
 
 void setup(){
     pinMode(inputPin, INPUT);
     pinMode(outputPin, OUTPUT);
     Serial.begin(115200);
-    Serial.println("NOT READY!");
+    Serial.println("NOT READY!\n");
     delay(1000);
     Serial.println("Ready unc!\n");
-    Serial.println("Commands:\n\t s = Start Program\n\t x = Stop Program\n\t p = Print Stored Events\n\t n<count> = Set number of transitions\n\t t<count> = Set time till timeout in seconds\n\t m<count> = Set number of maximum transitions\n");
+    Serial.printf("Current Values Set:\n\t Max Transitions: %s\n\t Target No. of transitions: %s\n\t Time till Timeout: %s Secs", maxEnv, tarEnv, timeoutSecs);
+    Serial.println("Commands:\n\t s = Start Program\n\t x = Stop Program\n\t p = Print Stored Transitions\n\t n<count> = Set target number of transitions\n\t t<count> = Set time till timeout in seconds\n\t v = Show Current Values\n");
 }
 
 void timing(){
@@ -123,7 +125,7 @@ void isCapturing(){
     if (micros() - sTime >= timeoutTime){
         reasonStop = "TIMEOUT";
         thecaptured = true;
-        Serial.printf("Timed out! Awaiting Command! Type h to get cmd list.\n");
+        Serial.printf("Timed out! Awaiting Command... Type h to get cmd list.\n");
         return;
     }
     
@@ -133,7 +135,7 @@ void isCapturing(){
     } else if(yolo >= tarEnv){
         reasonStop = "DONE";
         thecaptured = true;
-        Serial.printf("Done! Awaiting Command! Type h to get cmd list.\n");
+        Serial.printf("Done! Awaiting Command... Type h to get cmd list.\n");
     }
 }
 
@@ -157,32 +159,32 @@ void takeinSerial(){
             }
             case 'p':{
                 printTing();
-                Serial.println("Printed! Awaiting Command! Type h to get cmd list.");
+                Serial.println("Printed! Awaiting Command... Type h to get cmd list.");
                 break;
             }
             case 'n':{
                 int newTar = Serial.parseInt();
                 if (newTar >= 1 && newTar <= maxEnv) {
-                tarEnv = newTar;
+                    tarEnv = newTar;
+                    Serial.printf("Set no. of transitions to %s! Awaiting Command... Type h to get cmd list.", newTar);
                 }
                 break;
             }
             case 't':{
                 int newTimeoutTime = Serial.parseInt();
-                if (newTimeoutTime >= 1) {
+                if (newTimeoutTime >= 1 && newTimeoutTime <= 3600) {
                     timeoutTime = newTimeoutTime * 1000000UL;
+                    Serial.printf("Set Timeout Time to %s! Awaiting Command... Type h to get cmd list.", timeoutTime);
                 }
                 break;
             }
-            case 'm':{
-                int newMaxEnv = Serial.parseInt();
-                if (newMaxEnv >= 1){
-                    newMaxEnv = maxEnv;
-                }
+            case 'v':{
+                Serial.printf("Current Values Set:\n\t Max Transitions: %s\n\t Target No. of transitions: %s\n\t Time till Timeout: %s Secs", maxEnv, tarEnv, timeoutSecs);
+                Serial.println("Awaiting Command... Type h to get cmd list.");
                 break;
             }
             case 'h':{
-                Serial.println("Commands:\n\ts = Start Program\n\tx = Stop Program\n\tp = Print Stored Events\n\tn<count> = Set number of transitions\n\tt<count> = Set time till timeout in seconds\n\tm<count> = Set number of maximum transitions\n");
+                Serial.println("Commands:\n\t s = Start Program\n\t x = Stop Program\n\t p = Print Stored Transitions\n\t n<count> = Set number of transitions\n\t t<count> = Set time till timeout in seconds\n\t v = Show Current Values\n");
                 break;
             }
         }
