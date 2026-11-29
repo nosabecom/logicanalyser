@@ -37,8 +37,9 @@ void setup(){
     pinMode(inputPin, INPUT);
     pinMode(outputPin, OUTPUT);
     Serial.begin(115200);
-    Serial.println("Ready unc!\n");
+    Serial.println("NOT READY!");
     delay(1000);
+    Serial.println("Ready unc!\n");
     Serial.println("Commands:\n\t s = Start Program\n\t x = Stop Program\n\t p = Print Stored Events\n\t n<count> = Set number of transitions\n\t t<count> = Set time till timeout in seconds\n\t m<count> = Set number of maximum transitions\n");
 }
 
