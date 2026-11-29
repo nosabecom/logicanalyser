@@ -37,7 +37,9 @@ void setup(){
     pinMode(inputPin, INPUT);
     pinMode(outputPin, OUTPUT);
     Serial.begin(115200);
-    Serial.println("unc ready: s=start, x=stop, p=print, n <count>");
+    Serial.println("Ready unc!\n");
+    delay(500);
+    Serial.println("Commands:\n\ts = Start Program\n\tx = Stop Program\n\tp = Print Stored Events\n\tn<count> = Set number of transitions\n\tt<count> = Set time till timeout in seconds\n\tm<count> = Set number of maximum transitions\n");
 }
 
 void timing(){
@@ -120,7 +122,7 @@ void isCapturing(){
     if (micros() - sTime >= timeoutTime){
         reasonStop = "TIMEOUT";
         thecaptured = true;
-        Serial.printf("Timed out! Awaiting Command\n");
+        Serial.printf("Timed out! Awaiting Command! Type h to get cmd list.\n");
         return;
     }
     
@@ -128,9 +130,9 @@ void isCapturing(){
         makeSig();
         capture();
     } else if(yolo >= tarEnv){
-        reasonStop = "FULL";
+        reasonStop = "DONE";
         thecaptured = true;
-        Serial.printf("Done! Awaiting Command\n");
+        Serial.printf("Done! Awaiting Command! Type h to get cmd list.\n");
     }
 }
 
@@ -143,7 +145,7 @@ void takeinSerial(){
     
     if (thecaptured == true){
         switch (ting) {
-            case 's':
+            case 's':{
                 Serial.println("Capturing...\n");
                 yolo = 0;
                 initialReadIf = false;
@@ -151,25 +153,46 @@ void takeinSerial(){
                 thecaptured = false;
                 reasonStop = "NONE";
                 break;
-            case 'p':
+            }
+            case 'p':{
                 printTing();
-                Serial.println("Printed! Awaiting Command");
+                Serial.println("Printed! Awaiting Command! Type h to get cmd list.");
                 break;
-            case 'n': {
+            }
+            case 'n':{
                 int newTar = Serial.parseInt();
                 if (newTar >= 1 && newTar <= maxEnv) {
                 tarEnv = newTar;
                 }
                 break;
             }
+            case 't':{
+                int newTimeoutTime = Serial.parseInt();
+                if (newTimeoutTime >= 1) {
+                    timeoutTime = newTimeoutTime * 1000000UL;
+                }
+                break;
+            }
+            case 'm':{
+                int newMaxEnv = Serial.parseInt();
+                if (newMaxEnv >= 1){
+                    newMaxEnv = maxEnv;
+                }
+                break;
+            }
+            case 'h':{
+                Serial.println("Commands:\n\ts = Start Program\n\tx = Stop Program\n\tp = Print Stored Events\n\tn<count> = Set number of transitions\n\tt<count> = Set time till timeout in seconds\n\tm<count> = Set number of maximum transitions\n");
+                break;
+            }
         }
     } else {
         switch (ting) {
-            case 'x':
+            case 'x':{
                 reasonStop = "STOPPED";
                 thecaptured = true;
                 printTing();
                 break;
+            }
             default:
                 break;
         }
