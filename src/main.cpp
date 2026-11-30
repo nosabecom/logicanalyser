@@ -167,6 +167,9 @@ void takeinSerial(){
                 if (newTar >= 1 && newTar <= maxEnv) {
                     tarEnv = newTar;
                     Serial.printf("Set no. of transitions to %d! Awaiting Command... Type h to get cmd list.\n", newTar);
+                } else {
+                    Serial.printf("Error!! Invalid number!\n");
+                    Serial.printf("Awaiting Command... Type h to get cmd list.\n");
                 }
                 break;
             }
@@ -176,6 +179,9 @@ void takeinSerial(){
                     timeoutTime = newTimeoutTime * 1000000UL;
                     timeoutSecs = timeoutTime / 1000000UL;
                     Serial.printf("Set Timeout Time to %ld secs! Awaiting Command... Type h to get cmd list.\n", timeoutSecs);
+                } else {
+                    Serial.printf("Error!! Invalid number!\n");
+                    Serial.printf("Awaiting Command... Type h to get cmd list.\n");
                 }
                 break;
             }
@@ -195,7 +201,7 @@ void takeinSerial(){
             case 'x':{
                 reasonStop = "STOPPED";
                 thecaptured = true;
-                printTing();
+                Serial.printf("Stopped program. Awaiting Command... Type h to get cmd list.\n");
                 break;
             }
             default:
