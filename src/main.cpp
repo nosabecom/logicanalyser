@@ -3,7 +3,6 @@
 
 // Pins
 int inputPin = 32;
-int outputPin = 14;
 
 // Variables
 int readings;
@@ -36,7 +35,6 @@ unsigned long timeoutSecs = timeoutTime / 1000000UL;
 
 void setup(){
     pinMode(inputPin, INPUT);
-    pinMode(outputPin, OUTPUT);
     Serial.begin(115200);
     Serial.println("NOT READY!\n");
     delay(1000);
@@ -69,19 +67,6 @@ void timing(){
         hours = totalSecs / 3600;
     }
     
-}
-
-void makeSig(){
-    microsElapsed = micros() / 500000UL;
-
-    timesMicrosElapsed = microsElapsed % 2;
-
-    if (timesMicrosElapsed == 0) {
-        digitalWrite(outputPin, HIGH);
-    } else {
-        digitalWrite(outputPin, LOW);
-    }
-
 }
 
 void capture(){
