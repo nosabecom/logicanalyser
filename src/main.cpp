@@ -130,7 +130,6 @@ void isCapturing(){
     }
     
     if (yolo < tarEnv){
-        makeSig();
         capture();
     } else if(yolo >= tarEnv){
         reasonStop = "DONE";
