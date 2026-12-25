@@ -78,8 +78,10 @@ void SerialInMe(){
     } else {
         switch(ting){
             case 'x':{
-                
+                light = false;
             }
+            default:
+                break;
         }
     }
 }
