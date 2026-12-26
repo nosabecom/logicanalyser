@@ -10,19 +10,20 @@ int hert = 100; //burst in Hz
 unsigned long mirco;
 bool light = false;
 
+//text
+
 void setup(){
     pinMode(outputPin, OUTPUT);
     Serial.begin(112500);
     Serial.println("NOT READY!");
     delay(1000);
     Serial.println("Ready!");
-    Serial.printf("Commands:\n\t s: start"); //come back and finish me
+    Serial.printf("Current Values Set:\n\t Default Burst Set: %i\n\t No. of Transitions: 1000\n\t", hert);
+    Serial.printf("Commands:\n\t s: Start burst\n\t a: 100 Hz burst\n\t b: 1 kHz burst\n\t c: 5 kHz burst\n\t d: 10 kHz burst\n\t e<number>: Set transition burst (in Hz)\n\t e<number>: Set no. of Transitions\n\t x: Stop burst");
 }
 
 void hertToMicro(){
-    
     mirco = ((1/hert) * 1000000) / 2;
-
 }
 
 void burst(){
@@ -31,7 +32,8 @@ void burst(){
         delayMicroseconds(mirco);
         digitalWrite(outputPin, HIGH);
         delayMicroseconds(mirco);
-    }   
+    }
+    digitalWrite(outputPin, LOW);   
 }
 
 void SerialInMe(){
@@ -54,19 +56,23 @@ void SerialInMe(){
             }
             case 'b':{
                 hert = 1000;
+                hertToMicro();
                 break;
             }
             case 'c':{
                 hert = 5000;
+                hertToMicro();
                 break;
             }
             case 'd':{
                 hert = 10000;
+                hertToMicro();
                 break;
             }
             case 'e':{
                 int newBurst = Serial.parseInt();
                 hert = newBurst;
+                hertToMicro();
                 break;
             }
             case 't':{
@@ -87,6 +93,8 @@ void SerialInMe(){
 }
 
 void loop(){
+    SerialInMe();
+
     if (light == true){
         burst();
     }
