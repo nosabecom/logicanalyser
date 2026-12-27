@@ -36,8 +36,6 @@ unsigned long timeoutSecs = timeoutTime / 1000000UL;
 void setup(){
     pinMode(inputPin, INPUT);
     Serial.begin(115200);
-    Serial.println("NOT READY!\n");
-    delay(1000);
     Serial.printf("Ready unc!\n");
     Serial.printf("Current Values Set:\n\t Max Transitions: %d\n\t Target No. of transitions: %d\n\t Time till Timeout: %lu secs\n", maxEnv, tarEnv, timeoutSecs);
     Serial.printf("Commands:\n\t s = Start Program\n\t x = Stop Program\n\t p = Print Stored Transitions\n\t n<count> = Set target number of transitions\n\t t<count> = Set time till timeout in seconds\n\t v = Show Current Values\n");
