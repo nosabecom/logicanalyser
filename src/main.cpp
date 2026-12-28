@@ -38,7 +38,7 @@ void printValues(){
 }
 
 void printMenu(){
-    Serial.println("Commands:\n\t s = Start Program\n\t x = Stop Program\n\t p = Print Stored Transitions\n\t n<count> = Set target number of transitions\n\t t<count> = Set time till timeout in seconds\n\t v = Show Current Values");
+    Serial.println("Commands:\n\t s = Start Program\n\t x = Stop Program\n\t p = Print Stored Transitions\n\t n<count> = Set target number of transitions\n\t t<count> = Set time till timeout in seconds\n\t v = Show Current Values\n\t c = Print CSV");
 }
 
 void printPrompt(){
@@ -64,6 +64,17 @@ void printTing(){
     Serial.printf("Reason for Stop: %s\n", reasonStop);
 }
 
+void printCSV(){
+    Serial.printf("# init_reading,%d\n# init_time_us,%lu\n# transitions,%d\n# stop_reason,%s\n# time_units,micros\n", initRead, initTime, yolo, reasonStop);
+    Serial.printf("index,level,time\n");
+
+    for(int d = 0; d < yolo; d++) {
+        Serial.printf("%d,%d,%lu\n", d, levelItsAt[d], timeHappened[d]);
+    }
+
+    Serial.printf("#END_CSV\n");
+
+}
 
 void setup(){
     pinMode(inputPin, INPUT);
@@ -189,6 +200,11 @@ void takeinSerial(){
             }
             case 'v':{
                 printValues();
+                printPrompt();
+                break;
+            }
+            case 'c':{
+                printCSV();
                 printPrompt();
                 break;
             }
