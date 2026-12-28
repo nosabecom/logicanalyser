@@ -32,13 +32,45 @@ unsigned long sTime = 0;
 unsigned long timeoutTime = 5000000UL;
 unsigned long timeoutSecs = timeoutTime / 1000000UL;
 
+// --- Human-readable print helpers (centralized) ---
+void printValues(){
+    Serial.printf("Current Values Set:\n\t Max Transitions: %d\n\t Target No. of transitions: %d\n\t Time till Timeout: %lu secs\n", maxEnv, tarEnv, timeoutSecs);
+}
+
+void printMenu(){
+    Serial.println("Commands:\n\t s = Start Program\n\t x = Stop Program\n\t p = Print Stored Transitions\n\t n<count> = Set target number of transitions\n\t t<count> = Set time till timeout in seconds\n\t v = Show Current Values");
+}
+
+void printPrompt(){
+    Serial.println("Awaiting Command... Type h to get cmd list.");
+}
+
+void printInvalid(){
+    Serial.println("Error!! Invalid number!");
+    printPrompt();
+}
+
+void printTing(){
+    Serial.printf("Initial reading: %d, Initial Time: %lu, Transitions: %d\n", initRead, initTime, yolo);
+    if (yolo > 0){
+        Serial.printf("reading: %d, time(micros): %lu \n", levelItsAt[0], timeHappened[0]);
+    }
+
+    for(int c = 1; c < yolo; c++) {
+        betweenEvents = timeHappened[c] - timeHappened[c - 1];
+        Serial.printf("reading: %d, time(micros): %lu Time between last event:%lu \n", levelItsAt[c], timeHappened[c], betweenEvents);
+    }
+
+    Serial.printf("Reason for Stop: %s\n", reasonStop);
+}
+
 
 void setup(){
     pinMode(inputPin, INPUT);
     Serial.begin(115200);
     Serial.printf("Ready unc!\n");
-    Serial.printf("Current Values Set:\n\t Max Transitions: %d\n\t Target No. of transitions: %d\n\t Time till Timeout: %lu secs\n", maxEnv, tarEnv, timeoutSecs);
-    Serial.printf("Commands:\n\t s = Start Program\n\t x = Stop Program\n\t p = Print Stored Transitions\n\t n<count> = Set target number of transitions\n\t t<count> = Set time till timeout in seconds\n\t v = Show Current Values\n");
+    printValues();
+    printMenu();
 }
 
 void timing(){
@@ -89,26 +121,12 @@ void capture(){
     } 
 }
 
-void printTing(){
-    Serial.printf("Initial reading: %d, Initial Time: %lu, Transitions: %d\n", initRead, initTime, yolo);
-    if (yolo > 0){
-        Serial.printf("reading: %d, time(micros): %lu \n", levelItsAt[0], timeHappened[0]);
-    }
-    
-
-    for(int c = 1; c < yolo; c++) {
-        betweenEvents = timeHappened[c] - timeHappened[c - 1];
-        Serial.printf("reading: %d, time(micros): %lu Time between last event:%lu \n", levelItsAt[c], timeHappened[c], betweenEvents);
-    }
-
-    Serial.printf("Reason for Stop: %s\n", reasonStop);
-}
-
 void isCapturing(){
     if (micros() - sTime >= timeoutTime){
         reasonStop = "TIMEOUT";
         thecaptured = true;
-        Serial.printf("Timed out! Awaiting Command... Type h to get cmd list.\n");
+        Serial.print("Timed out! ");
+        printPrompt();
         return;
     }
     
@@ -117,7 +135,8 @@ void isCapturing(){
     } else if(yolo >= tarEnv){
         reasonStop = "DONE";
         thecaptured = true;
-        Serial.printf("Done! Awaiting Command... Type h to get cmd list.\n");
+        Serial.print("Done! ");
+        printPrompt();
     }
 }
 
@@ -141,17 +160,18 @@ void takeinSerial(){
             }
             case 'p':{
                 printTing();
-                Serial.println("Printed! Awaiting Command... Type h to get cmd list.\n");
+                Serial.print("Printed! ");
+                printPrompt();
                 break;
             }
             case 'n':{
                 int newTar = Serial.parseInt();
                 if (newTar >= 1 && newTar <= maxEnv) {
                     tarEnv = newTar;
-                    Serial.printf("Set no. of transitions to %d! Awaiting Command... Type h to get cmd list.\n", newTar);
+                    Serial.printf("Set no. of transitions to %d! ", newTar);
+                    printPrompt();
                 } else {
-                    Serial.printf("Error!! Invalid number!\n");
-                    Serial.printf("Awaiting Command... Type h to get cmd list.\n");
+                    printInvalid();
                 }
                 break;
             }
@@ -160,21 +180,21 @@ void takeinSerial(){
                 if (newTimeoutTime >= 1 && newTimeoutTime <= 3600) {
                     timeoutTime = newTimeoutTime * 1000000UL;
                     timeoutSecs = timeoutTime / 1000000UL;
-                    Serial.printf("Set Timeout Time to %ld secs! Awaiting Command... Type h to get cmd list.\n", timeoutSecs);
+                    Serial.printf("Set Timeout Time to %lu secs! ", timeoutSecs);
+                    printPrompt();
                 } else {
-                    Serial.printf("Error!! Invalid number!\n");
-                    Serial.printf("Awaiting Command... Type h to get cmd list.\n");
+                    printInvalid();
                 }
                 break;
             }
             case 'v':{
-                Serial.printf("Current Values Set:\n\t Max Transitions: %d\n\t Target No. of transitions: %d\n\t Time till Timeout: %ld Secs\n", maxEnv, tarEnv, timeoutSecs);
-                Serial.println("Awaiting Command... Type h to get cmd list.\n");
+                printValues();
+                printPrompt();
                 break;
             }
             case 'h':{
-                Serial.println("Commands:\n\t s = Start Program\n\t x = Stop Program\n\t p = Print Stored Transitions\n\t n<count> = Set number of transitions\n\t t<count> = Set time till timeout in seconds\n\t v = Show Current Values\n");
-                Serial.println("Awaiting Command... Type h to get cmd list.\n");
+                printMenu();
+                printPrompt();
                 break;
             }
         }
@@ -183,7 +203,8 @@ void takeinSerial(){
             case 'x':{
                 reasonStop = "STOPPED";
                 thecaptured = true;
-                Serial.printf("Stopped program. Awaiting Command... Type h to get cmd list.\n");
+                Serial.print("Stopped program. ");
+                printPrompt();
                 break;
             }
             default:
