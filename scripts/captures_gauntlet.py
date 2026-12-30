@@ -1,20 +1,21 @@
 """Automated square-wave and pulse-width hardware validation runner.
 
-Talks to the Freenove ESP32-WROVER analyzer (COM10) and ELEGOO Arduino Uno R3
-Timer1 burst generator (COM8), runs:
+Drives the Freenove ESP32-WROVER analyzer (COM10) and ELEGOO Arduino Uno R3
+Timer1 generator (COM8), running:
   1. Square-wave bursts: 100 Hz, 1 kHz, 5 kHz, and 10 kHz
-  2. Pulse-width polarity tests: 50 us HIGH (idle LOW) & 50 us LOW (idle HIGH)
+  2. Pulse-width polarity checks: 50 us HIGH (idle LOW) & 50 us LOW (idle HIGH)
 
-Saves every raw capture file and generates summary.json with transition-count,
-alternating-level, and interval-error statistics (median, p95, worst).
+Exports every capture as CSV via the ESP32 `c` command, validates structure and
+timing bounds (worst error <= 20 us + 1% of nominal), writes summary.json, and
+exits with code 1 if any trial fails.
 """
+
+from __future__ import annotations
 
 import argparse
 import json
 import math
-import re
 import statistics
-import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,9 +23,17 @@ from typing import Any, Sequence
 
 import serial  # type: ignore[import-untyped]
 
-ESP32_PORT = "COM10"
-UNO_PORT = "COM8"
-BAUD = 115200
+from board_io import (
+    DEFAULT_ESP32_PORT,
+    DEFAULT_UNO_PORT,
+    PROMPT_TOKEN,
+    SERIAL_BAUD,
+    git_version,
+    read_until,
+    send_command,
+    wait_for_boards,
+)
+from capture_csv import load_capture
 
 
 @dataclass(frozen=True)
@@ -32,14 +41,13 @@ class SquareCondition:
     """Configuration for one square-wave validation frequency."""
 
     label: str
-    uno_cmd: str
     freq_hz: int
     nominal_half_us: int
     timeout_s: int
 
 
 @dataclass(frozen=True)
-class PulseCondition:  # pylint: disable=too-many-instance-attributes
+class PulseCondition:
     """Configuration for one isolated pulse-width polarity check."""
 
     label: str
@@ -53,10 +61,10 @@ class PulseCondition:  # pylint: disable=too-many-instance-attributes
 
 
 SQUARE_CONDITIONS = [
-    SquareCondition("100hz", "a", 100, 5000, 15),
-    SquareCondition("1khz", "b", 1000, 500, 10),
-    SquareCondition("5khz", "c", 5000, 100, 10),
-    SquareCondition("10khz", "d", 10000, 50, 10),
+    SquareCondition("100hz", 100, 5000, 15),
+    SquareCondition("1khz", 1000, 500, 10),
+    SquareCondition("5khz", 5000, 100, 10),
+    SquareCondition("10khz", 10000, 50, 10),
 ]
 
 PULSE_CONDITIONS = [
@@ -64,43 +72,10 @@ PULSE_CONDITIONS = [
     PulseCondition("pulse_50us_low", "1", "q", 1, 0, 50, 500, 200),
 ]
 
-HEADER_RE = re.compile(
-    r"Initial reading:\s*([01]),\s*Initial Time:\s*(\d+),\s*"
-    r"Transitions:\s*(\d+)"
-)
-EVENT_RE = re.compile(
-    r"reading:\s*([01]),\s*time\(micros\):\s*(\d+)"
-    r"(?:\s+Time between last event:(\d+))?"
-)
-STOP_RE = re.compile(r"Reason for Stop:\s*(\S+)")
 
-
-def send_cmd(port: Any, cmd: str, pause: float = 0.12) -> None:
-    """Send one newline-terminated command to a board."""
-    port.write((cmd + "\n").encode("ascii"))
-    port.flush()
-    time.sleep(pause)
-
-
-def read_until(
-    port: Any,
-    stop_tokens: tuple[str, ...],
-    max_wait: float = 20.0,
-) -> list[str]:
-    """Read lines from serial until a stop token appears or deadline hits."""
-    lines: list[str] = []
-    deadline = time.time() + max_wait
-    while time.time() < deadline:
-        raw = port.readline()
-        if not raw:
-            continue
-        line = raw.decode("utf-8", errors="ignore").strip()
-        if not line:
-            continue
-        lines.append(line)
-        if any(token in line for token in stop_tokens):
-            break
-    return lines
+def max_allowed_error_us(nominal_us: int) -> float:
+    """Fixed timing tolerance: 20 us (polling/jitter) + 1% of nominal (resonator)."""
+    return 20.0 + 0.01 * nominal_us
 
 
 def percentile(sorted_vals: Sequence[float | int], pct: float) -> float:
@@ -112,282 +87,267 @@ def percentile(sorted_vals: Sequence[float | int], pct: float) -> float:
     return float(sorted_vals[idx])
 
 
-def parse_events(
-    lines: list[str],
-) -> tuple[
-    int | None,
-    int | None,
-    int | None,
-    str | None,
-    list[tuple[int, int]],
-]:
-    """Extract initial metadata, stop reason, and (level, time_us) events."""
-    init_level = None
-    init_time = None
-    header_count = None
-    stop_reason = None
-    events: list[tuple[int, int]] = []
-
-    for line in lines:
-        match = HEADER_RE.search(line)
-        if match:
-            init_level = int(match.group(1))
-            init_time = int(match.group(2))
-            header_count = int(match.group(3))
-            continue
-        match = EVENT_RE.search(line)
-        if match:
-            events.append((int(match.group(1)), int(match.group(2))))
-            continue
-        match = STOP_RE.search(line)
-        if match:
-            stop_reason = match.group(1)
-
-    return init_level, init_time, header_count, stop_reason, events
-
-
-def count_level_errors(
-    init_level: int | None,
-    events: list[tuple[int, int]],
-) -> int:
-    """Count consecutive duplicate levels starting from init_level."""
-    if init_level is None:
-        return len(events)
-    errors = 0
-    prev = init_level
-    for lvl, _ in events:
-        if lvl == prev:
-            errors += 1
-        prev = lvl
-    return errors
-
-
-def parse_square_capture(
-    lines: list[str],
-    expected_transitions: int,
-    nominal_half_us: int,
-) -> dict[str, Any]:
-    """Validate one square-wave capture and compute interval error stats."""
-    init_level, init_time, header_count, stop_reason, events = parse_events(
-        lines
-    )
-    level_errors = count_level_errors(init_level, events)
-
-    intervals = [
-        (events[i][1] - events[i - 1][1]) & 0xFFFFFFFF
-        for i in range(1, len(events))
-    ]
-    abs_err = sorted(abs(dt - nominal_half_us) for dt in intervals)
-
-    passed = (
-        init_level == 0
-        and header_count == expected_transitions
-        and len(events) == expected_transitions
-        and level_errors == 0
-        and stop_reason == "DONE"
-    )
-
+def interval_stats(
+    intervals: list[int],
+    nominal_us: int,
+) -> dict[str, float | int | None]:
+    """Compute min/median/max interval and median/p95/worst absolute error."""
+    if not intervals:
+        return {
+            "min_us": None,
+            "median_us": None,
+            "max_us": None,
+            "median_err_us": None,
+            "p95_err_us": None,
+            "worst_err_us": None,
+        }
+    abs_err = sorted(abs(dt - nominal_us) for dt in intervals)
     return {
-        "passed": passed,
-        "init_level": init_level,
-        "init_time_us": init_time,
-        "header_transitions": header_count,
-        "parsed_events": len(events),
-        "level_errors": level_errors,
-        "stop_reason": stop_reason,
-        "min_interval_us": min(intervals) if intervals else None,
-        "median_interval_us": (
-            statistics.median(intervals) if intervals else None
-        ),
-        "max_interval_us": max(intervals) if intervals else None,
-        "median_err_us": statistics.median(abs_err) if abs_err else None,
-        "p95_err_us": percentile(abs_err, 95) if abs_err else None,
-        "worst_err_us": max(abs_err) if abs_err else None,
-        "intervals_us": intervals,
+        "min_us": min(intervals),
+        "median_us": statistics.median(intervals),
+        "max_us": max(intervals),
+        "median_err_us": statistics.median(abs_err),
+        "p95_err_us": percentile(abs_err, 95),
+        "worst_err_us": max(abs_err),
     }
 
 
-def parse_pulse_capture(
-    lines: list[str],
-    cond: PulseCondition,
-) -> dict[str, Any]:
-    """Validate isolated pulses of one polarity (50 us HIGH or 50 us LOW)."""
-    init_level, init_time, header_count, stop_reason, events = parse_events(
-        lines
-    )
-    level_errors = count_level_errors(init_level, events)
-
-    pulse_widths: list[int] = []
-    gap_widths: list[int] = []
-    for i in range(1, len(events)):
-        dt = (events[i][1] - events[i - 1][1]) & 0xFFFFFFFF
-        if events[i - 1][0] == cond.pulse_level:
-            pulse_widths.append(dt)
-        else:
-            gap_widths.append(dt)
-
-    abs_err = sorted(abs(w - cond.nominal_pulse_us) for w in pulse_widths)
-    expected_pulses = cond.expected_transitions // 2
-
-    passed = (
-        init_level == cond.expected_init
-        and header_count == cond.expected_transitions
-        and len(events) == cond.expected_transitions
-        and len(pulse_widths) == expected_pulses
-        and level_errors == 0
-        and stop_reason == "DONE"
-    )
-
-    return {
-        "passed": passed,
-        "init_level": init_level,
-        "init_time_us": init_time,
-        "header_transitions": header_count,
-        "parsed_events": len(events),
-        "pulses_measured": len(pulse_widths),
-        "level_errors": level_errors,
-        "stop_reason": stop_reason,
-        "min_pulse_us": min(pulse_widths) if pulse_widths else None,
-        "median_pulse_us": (
-            statistics.median(pulse_widths) if pulse_widths else None
-        ),
-        "max_pulse_us": max(pulse_widths) if pulse_widths else None,
-        "median_err_us": statistics.median(abs_err) if abs_err else None,
-        "p95_err_us": percentile(abs_err, 95) if abs_err else None,
-        "worst_err_us": max(abs_err) if abs_err else None,
-        "median_gap_us": (
-            statistics.median(gap_widths) if gap_widths else None
-        ),
-        "pulse_widths_us": pulse_widths,
-    }
-
-
-def git_head_short() -> str:
-    """Return the current short Git HEAD commit hash, or 'unknown'."""
-    try:
-        return subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            text=True,
-        ).strip()
-    except (subprocess.SubprocessError, OSError):
-        return "unknown"
-
-
-def capture_once(
+def capture_csv_once(
     esp32: Any,
     uno: Any,
     uno_fire_cmd: str,
     uno_done_token: str,
     timeout_s: int,
 ) -> tuple[list[str], str, str]:
-    """Arm ESP32, fire Uno signal, wait for both, and return dump lines."""
+    """Arm ESP32, fire Uno signal, wait for both, and return CSV export lines."""
     esp32.reset_input_buffer()
     uno.reset_input_buffer()
 
-    send_cmd(esp32, "s", pause=0.05)
+    send_command(esp32, "s", pause=0.02)
     read_until(esp32, ("Capturing...",), max_wait=2.0)
     time.sleep(0.05)
 
-    send_cmd(uno, uno_fire_cmd, pause=0.05)
-    esp_done = read_until(
-        esp32,
-        ("Done!", "Timed out!"),
-        max_wait=timeout_s + 5.0,
-    )
+    send_command(uno, uno_fire_cmd, pause=0.02)
+    esp_done = read_until(esp32, ("Capture stopped:",), max_wait=timeout_s + 5.0)
+    read_until(esp32, (PROMPT_TOKEN,), max_wait=2.0)
     uno_done = read_until(uno, (uno_done_token,), max_wait=timeout_s + 5.0)
+    read_until(uno, (PROMPT_TOKEN,), max_wait=2.0)
 
-    send_cmd(esp32, "p", pause=0.05)
-    dump_lines = read_until(esp32, ("Printed!",), max_wait=15.0)
-    esp_msg = esp_done[-1] if esp_done else ""
-    uno_msg = uno_done[-1] if uno_done else ""
-    return dump_lines, esp_msg, uno_msg
+    esp32.reset_input_buffer()
+    send_command(esp32, "c", pause=0.02)
+    csv_lines = read_until(esp32, ("# END_CSV",), max_wait=15.0)
+    read_until(esp32, (PROMPT_TOKEN,), max_wait=2.0)
+
+    return csv_lines, esp_done[-1], uno_done[-1]
 
 
-def run_square_suite(  # pylint: disable=too-many-locals
+def evaluate_square_trial(
+    csv_path: Path,
+    expected_transitions: int,
+    nominal_half_us: int,
+) -> tuple[dict[str, Any], list[int]]:
+    """Load and validate one square-wave CSV capture."""
+    error_limit = max_allowed_error_us(nominal_half_us)
+    try:
+        cap = load_capture(csv_path)
+    except ValueError as exc:
+        return (
+            {
+                "passed": False,
+                "parse_error": str(exc),
+                "init_level": None,
+                "edges": 0,
+                "stop_reason": None,
+                "error_limit_us": error_limit,
+                **interval_stats([], nominal_half_us),
+            },
+            [],
+        )
+
+    intervals = [
+        cap.edges[i].time_us - cap.edges[i - 1].time_us
+        for i in range(1, len(cap.edges))
+    ]
+    stats = interval_stats(intervals, nominal_half_us)
+    worst_err = stats["worst_err_us"]
+
+    passed = (
+        cap.initial_level == 0
+        and len(cap.edges) == expected_transitions
+        and cap.stop_reason == "DONE"
+        and worst_err is not None
+        and worst_err <= error_limit
+    )
+
+    return (
+        {
+            "passed": passed,
+            "parse_error": None,
+            "init_level": cap.initial_level,
+            "edges": len(cap.edges),
+            "stop_reason": cap.stop_reason,
+            "error_limit_us": error_limit,
+            **stats,
+        },
+        intervals,
+    )
+
+
+def evaluate_pulse_trial(
+    csv_path: Path,
+    cond: PulseCondition,
+) -> tuple[dict[str, Any], list[int]]:
+    """Load and validate one isolated pulse-width polarity CSV capture."""
+    error_limit = max_allowed_error_us(cond.nominal_pulse_us)
+    gap_limit = max_allowed_error_us(cond.nominal_gap_us)
+    try:
+        cap = load_capture(csv_path)
+    except ValueError as exc:
+        return (
+            {
+                "passed": False,
+                "parse_error": str(exc),
+                "init_level": None,
+                "edges": 0,
+                "pulses_measured": 0,
+                "stop_reason": None,
+                "median_gap_us": None,
+                "gap_worst_err_us": None,
+                "gap_error_limit_us": gap_limit,
+                "error_limit_us": error_limit,
+                **interval_stats([], cond.nominal_pulse_us),
+            },
+            [],
+        )
+
+    pulse_widths: list[int] = []
+    gap_widths: list[int] = []
+    for i in range(1, len(cap.edges)):
+        dt = cap.edges[i].time_us - cap.edges[i - 1].time_us
+        if cap.edges[i - 1].level == cond.pulse_level:
+            pulse_widths.append(dt)
+        else:
+            gap_widths.append(dt)
+
+    stats = interval_stats(pulse_widths, cond.nominal_pulse_us)
+    gap_stats = interval_stats(gap_widths, cond.nominal_gap_us)
+    worst_err = stats["worst_err_us"]
+    gap_worst_err = gap_stats["worst_err_us"]
+    expected_pulses = cond.expected_transitions // 2
+
+    passed = (
+        cap.initial_level == cond.expected_init
+        and len(cap.edges) == cond.expected_transitions
+        and len(pulse_widths) == expected_pulses
+        and len(gap_widths) == expected_pulses - 1
+        and cap.stop_reason == "DONE"
+        and worst_err is not None
+        and worst_err <= error_limit
+        and gap_worst_err is not None
+        and gap_worst_err <= gap_limit
+    )
+
+    return (
+        {
+            "passed": passed,
+            "parse_error": None,
+            "init_level": cap.initial_level,
+            "edges": len(cap.edges),
+            "pulses_measured": len(pulse_widths),
+            "stop_reason": cap.stop_reason,
+            "median_gap_us": gap_stats["median_us"],
+            "gap_worst_err_us": gap_worst_err,
+            "gap_error_limit_us": gap_limit,
+            "error_limit_us": error_limit,
+            **stats,
+        },
+        pulse_widths,
+    )
+
+
+def run_square_suite(
     esp32: Any,
     uno: Any,
     trials: int,
     target_events: int,
     out_dir: Path,
 ) -> dict[str, Any]:
-    """Run all square-wave conditions and return aggregated statistics."""
-    send_cmd(esp32, f"n{target_events}", pause=0.2)
-    read_until(esp32, ("Awaiting Command",), max_wait=2.0)
-    send_cmd(uno, "0", pause=0.15)
-    read_until(uno, ("Awaiting Command",), max_wait=2.0)
-    send_cmd(uno, f"t{target_events}", pause=0.2)
-    read_until(uno, ("Awaiting Command",), max_wait=2.0)
+    """Run all square-wave frequencies and return aggregated statistics."""
+    send_command(esp32, f"n{target_events}")
+    read_until(esp32, (PROMPT_TOKEN,), max_wait=2.0)
+    send_command(uno, "0")
+    read_until(uno, (PROMPT_TOKEN,), max_wait=2.0)
+    send_command(uno, f"n{target_events}")
+    read_until(uno, (PROMPT_TOKEN,), max_wait=2.0)
 
     summary: dict[str, Any] = {}
     for cond in SQUARE_CONDITIONS:
+        error_limit = max_allowed_error_us(cond.nominal_half_us)
         print(
             f"\n=== SQUARE {cond.label.upper()} ({cond.freq_hz} Hz, "
-            f"{cond.nominal_half_us} us half-period, {trials} trials) ==="
+            f"{cond.nominal_half_us} us half-period, limit <= {error_limit:.1f} us, "
+            f"{trials} trials) ==="
         )
-        send_cmd(esp32, f"t{cond.timeout_s}", pause=0.2)
-        read_until(esp32, ("Awaiting Command",), max_wait=2.0)
-        send_cmd(uno, cond.uno_cmd, pause=0.2)
-        read_until(uno, ("Awaiting Command",), max_wait=2.0)
+        send_command(esp32, f"t{cond.timeout_s}")
+        read_until(esp32, (PROMPT_TOKEN,), max_wait=2.0)
+        send_command(uno, f"f{cond.freq_hz}")
+        read_until(uno, (PROMPT_TOKEN,), max_wait=2.0)
 
         cond_trials: list[dict[str, Any]] = []
         all_intervals: list[int] = []
 
         for trial in range(1, trials + 1):
-            dump_lines, esp_msg, uno_msg = capture_once(
+            csv_lines, esp_msg, uno_msg = capture_csv_once(
                 esp32, uno, "s", "Burst Done!", cond.timeout_s
             )
-            raw_path = out_dir / f"{cond.label}_trial{trial:02d}.txt"
-            raw_path.write_text("\n".join(dump_lines) + "\n", encoding="utf-8")
+            csv_path = out_dir / f"{cond.label}_trial{trial:02d}.csv"
+            csv_path.write_text("\n".join(csv_lines) + "\n", encoding="utf-8")
 
-            res = parse_square_capture(
-                dump_lines, target_events, cond.nominal_half_us
+            res, intervals = evaluate_square_trial(
+                csv_path, target_events, cond.nominal_half_us
             )
-            all_intervals.extend(res["intervals_us"])
-            compact = {k: v for k, v in res.items() if k != "intervals_us"}
-            compact.update(
+            all_intervals.extend(intervals)
+            res.update(
                 {
                     "trial": trial,
-                    "raw_file": str(raw_path),
+                    "csv_file": str(csv_path),
                     "esp_status": esp_msg,
                     "uno_status": uno_msg,
                 }
             )
-            cond_trials.append(compact)
+            cond_trials.append(res)
 
             tag = "PASS" if res["passed"] else "FAIL"
+            err_note = f" ERR={res['parse_error']}" if res["parse_error"] else ""
             print(
                 f"  [Trial {trial:02d}] {tag} | init={res['init_level']} "
-                f"count={res['parsed_events']}/{target_events} "
-                f"lvl_err={res['level_errors']} stop={res['stop_reason']} | "
-                f"med={res['median_interval_us']} us "
-                f"(min={res['min_interval_us']}, max={res['max_interval_us']},"
-                f" worst_err={res['worst_err_us']} us)"
+                f"edges={res['edges']}/{target_events} stop={res['stop_reason']} | "
+                f"med={res['median_us']} us "
+                f"(min={res['min_us']}, max={res['max_us']}, "
+                f"worst_err={res['worst_err_us']} us){err_note}"
             )
 
-        abs_err = sorted(
-            abs(dt - cond.nominal_half_us) for dt in all_intervals
-        )
+        agg = interval_stats(all_intervals, cond.nominal_half_us)
         summary[cond.label] = {
             "freq_hz": cond.freq_hz,
             "nominal_half_period_us": cond.nominal_half_us,
+            "error_limit_us": error_limit,
             "trials_passed": sum(1 for t in cond_trials if t["passed"]),
             "trials_total": trials,
             "expected_transitions_per_trial": target_events,
             "total_intervals": len(all_intervals),
-            "min_interval_us": min(all_intervals) if all_intervals else None,
-            "median_interval_us": (
-                statistics.median(all_intervals) if all_intervals else None
-            ),
-            "max_interval_us": max(all_intervals) if all_intervals else None,
-            "median_err_us": statistics.median(abs_err) if abs_err else None,
-            "p95_err_us": percentile(abs_err, 95) if abs_err else None,
-            "worst_err_us": max(abs_err) if abs_err else None,
+            "min_interval_us": agg["min_us"],
+            "median_interval_us": agg["median_us"],
+            "max_interval_us": agg["max_us"],
+            "median_err_us": agg["median_err_us"],
+            "p95_err_us": agg["p95_err_us"],
+            "worst_err_us": agg["worst_err_us"],
             "trials": cond_trials,
         }
     return summary
 
 
-def run_pulse_suite(  # pylint: disable=too-many-locals
+def run_pulse_suite(
     esp32: Any,
     uno: Any,
     pulse_trials: int,
@@ -396,70 +356,71 @@ def run_pulse_suite(  # pylint: disable=too-many-locals
     """Run both 50 us pulse-width polarity checks and return statistics."""
     summary: dict[str, Any] = {}
     for cond in PULSE_CONDITIONS:
+        error_limit = max_allowed_error_us(cond.nominal_pulse_us)
         print(
             f"\n=== PULSE {cond.label.upper()} ({cond.nominal_pulse_us} us, "
-            f"idle={cond.expected_init}, {pulse_trials} trials) ==="
+            f"idle={cond.expected_init}, limit <= {error_limit:.1f} us, "
+            f"{pulse_trials} trials) ==="
         )
-        send_cmd(esp32, f"n{cond.expected_transitions}", pause=0.2)
-        read_until(esp32, ("Awaiting Command",), max_wait=2.0)
-        send_cmd(esp32, "t10", pause=0.2)
-        read_until(esp32, ("Awaiting Command",), max_wait=2.0)
+        send_command(esp32, f"n{cond.expected_transitions}")
+        read_until(esp32, (PROMPT_TOKEN,), max_wait=2.0)
+        send_command(esp32, "t10")
+        read_until(esp32, (PROMPT_TOKEN,), max_wait=2.0)
 
-        send_cmd(uno, cond.idle_cmd, pause=0.15)
-        read_until(uno, ("Awaiting Command",), max_wait=2.0)
+        send_command(uno, cond.idle_cmd)
+        read_until(uno, (PROMPT_TOKEN,), max_wait=2.0)
 
         cond_trials: list[dict[str, Any]] = []
         all_widths: list[int] = []
 
         for trial in range(1, pulse_trials + 1):
-            dump_lines, esp_msg, uno_msg = capture_once(
+            csv_lines, esp_msg, uno_msg = capture_csv_once(
                 esp32, uno, cond.pulse_cmd, "Pulse Train Done!", 10
             )
-            raw_path = out_dir / f"{cond.label}_trial{trial:02d}.txt"
-            raw_path.write_text("\n".join(dump_lines) + "\n", encoding="utf-8")
+            csv_path = out_dir / f"{cond.label}_trial{trial:02d}.csv"
+            csv_path.write_text("\n".join(csv_lines) + "\n", encoding="utf-8")
 
-            res = parse_pulse_capture(dump_lines, cond)
-            all_widths.extend(res["pulse_widths_us"])
-            compact = {k: v for k, v in res.items() if k != "pulse_widths_us"}
-            compact.update(
+            res, widths = evaluate_pulse_trial(csv_path, cond)
+            all_widths.extend(widths)
+            res.update(
                 {
                     "trial": trial,
-                    "raw_file": str(raw_path),
+                    "csv_file": str(csv_path),
                     "esp_status": esp_msg,
                     "uno_status": uno_msg,
                 }
             )
-            cond_trials.append(compact)
+            cond_trials.append(res)
 
             tag = "PASS" if res["passed"] else "FAIL"
             exp_pulses = cond.expected_transitions // 2
+            err_note = f" ERR={res['parse_error']}" if res["parse_error"] else ""
             print(
                 f"  [Trial {trial:02d}] {tag} | init={res['init_level']} "
                 f"pulses={res['pulses_measured']}/{exp_pulses} "
-                f"lvl_err={res['level_errors']} stop={res['stop_reason']} | "
-                f"med={res['median_pulse_us']} us "
-                f"(min={res['min_pulse_us']}, max={res['max_pulse_us']}, "
-                f"worst_err={res['worst_err_us']} us)"
+                f"stop={res['stop_reason']} | med={res['median_us']} us "
+                f"(min={res['min_us']}, max={res['max_us']}, "
+                f"worst_err={res['worst_err_us']} us, "
+                f"gap_err={res['gap_worst_err_us']} us){err_note}"
             )
 
-        abs_err = sorted(abs(w - cond.nominal_pulse_us) for w in all_widths)
+        agg = interval_stats(all_widths, cond.nominal_pulse_us)
         summary[cond.label] = {
             "idle_level": cond.expected_init,
             "pulse_level": cond.pulse_level,
             "nominal_pulse_us": cond.nominal_pulse_us,
             "nominal_gap_us": cond.nominal_gap_us,
+            "error_limit_us": error_limit,
             "trials_passed": sum(1 for t in cond_trials if t["passed"]),
             "trials_total": pulse_trials,
             "pulses_per_trial": cond.expected_transitions // 2,
             "total_pulses": len(all_widths),
-            "min_pulse_us": min(all_widths) if all_widths else None,
-            "median_pulse_us": (
-                statistics.median(all_widths) if all_widths else None
-            ),
-            "max_pulse_us": max(all_widths) if all_widths else None,
-            "median_err_us": statistics.median(abs_err) if abs_err else None,
-            "p95_err_us": percentile(abs_err, 95) if abs_err else None,
-            "worst_err_us": max(abs_err) if abs_err else None,
+            "min_pulse_us": agg["min_us"],
+            "median_pulse_us": agg["median_us"],
+            "max_pulse_us": agg["max_us"],
+            "median_err_us": agg["median_err_us"],
+            "p95_err_us": agg["p95_err_us"],
+            "worst_err_us": agg["worst_err_us"],
             "trials": cond_trials,
         }
     return summary
@@ -502,37 +463,36 @@ def print_tables(
 
 
 def run_gauntlet(args: argparse.Namespace) -> None:
-    """Open both boards, run square-wave and polarity suites, save report."""
+    """Open both boards, run square-wave and polarity suites, and save report."""
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    commit = git_head_short()
+    commit = git_version()
 
     print(
-        f"Opening ESP32 ({args.esp}) and Uno ({args.uno}) at {BAUD} baud..."
+        f"Opening ESP32 ({args.esp}) and Uno ({args.uno}) at {SERIAL_BAUD} baud..."
     )
     with (
-        serial.Serial(args.esp, BAUD, timeout=0.5) as esp32,
-        serial.Serial(args.uno, BAUD, timeout=0.5) as uno,
+        serial.Serial(args.esp, SERIAL_BAUD, timeout=0.5) as esp32,
+        serial.Serial(args.uno, SERIAL_BAUD, timeout=0.5) as uno,
     ):
-        time.sleep(2.5)
-        esp32.reset_input_buffer()
-        uno.reset_input_buffer()
-
+        wait_for_boards(esp32, uno)
         square_summary = run_square_suite(
             esp32, uno, args.trials, args.events, out_dir
         )
         pulse_summary = run_pulse_suite(
             esp32, uno, args.pulse_trials, out_dir
         )
-        send_cmd(uno, "0", pause=0.1)
+        send_command(uno, "0")
+        read_until(uno, (PROMPT_TOKEN,), max_wait=2.0)
 
     report = {
-        "firmware_commit_base": commit,
-        "analyzer": "Freenove ESP32-WROVER (GPIO32 INPUT, src/main.cpp)",
+        "host_commit": commit,
+        "analyzer": "Freenove ESP32-WROVER (GPIO32 INPUT, src/main.cpp CSV export)",
         "source": (
             "ELEGOO Arduino Uno R3 (D8 Timer1 hardware-timed, "
             "src/uno_gen.cpp, 1k/2k divider -> 2.935 V)"
         ),
+        "timing_pass_bound": "worst_err_us <= 20 + 0.01 * nominal_us",
         "esp32_port": args.esp,
         "uno_port": args.uno,
         "square_wave": square_summary,
@@ -542,7 +502,14 @@ def run_gauntlet(args: argparse.Namespace) -> None:
         json.dumps(report, indent=2), encoding="utf-8"
     )
     print_tables(square_summary, pulse_summary)
-    print(f"\nSaved all raw captures and summary.json to: {out_dir}")
+    print(f"\nSaved all CSV captures and summary.json to: {out_dir}")
+
+    all_passed = all(
+        d["trials_passed"] == d["trials_total"]
+        for d in (*square_summary.values(), *pulse_summary.values())
+    )
+    if not all_passed:
+        raise SystemExit(1)
 
 
 def main() -> None:
@@ -551,10 +518,14 @@ def main() -> None:
         description="Run ESP32 + Uno square-wave and pulse-width validation gauntlet."
     )
     parser.add_argument(
-        "--esp", default=ESP32_PORT, help="ESP32 COM port (default: COM10)"
+        "--esp",
+        default=DEFAULT_ESP32_PORT,
+        help=f"ESP32 COM port (default: {DEFAULT_ESP32_PORT})",
     )
     parser.add_argument(
-        "--uno", default=UNO_PORT, help="Uno COM port (default: COM8)"
+        "--uno",
+        default=DEFAULT_UNO_PORT,
+        help=f"Uno COM port (default: {DEFAULT_UNO_PORT})",
     )
     parser.add_argument(
         "--trials",
@@ -577,9 +548,12 @@ def main() -> None:
     parser.add_argument(
         "--out",
         default="output/square_wave",
-        help="Output folder for raw captures",
+        help="Output folder for raw CSV captures",
     )
-    run_gauntlet(parser.parse_args())
+    args = parser.parse_args()
+    if args.trials < 1 or args.pulse_trials < 1:
+        parser.error("--trials and --pulse-trials must each be at least 1.")
+    run_gauntlet(args)
 
 
 if __name__ == "__main__":

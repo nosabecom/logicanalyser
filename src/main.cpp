@@ -1,238 +1,277 @@
 #include <Arduino.h>
+#include <stdlib.h>
 
+// Hardware and capture limits
+const uint8_t INPUT_PIN = 32;
+const unsigned long SERIAL_BAUD = 115200;
+const int MAX_EVENTS = 1024;
+const long MIN_TIMEOUT_SECS = 1;
+const long MAX_TIMEOUT_SECS = 3600; // < 71.58 min keeps captures within one 32-bit micros() wrap
 
-// Pins
-int inputPin = 32;
+// Capture configuration and sample buffers
+uint8_t eventLevels[MAX_EVENTS];
+unsigned long eventTimes[MAX_EVENTS];
+int eventCount = 0;
+int targetEvents = 20;
+unsigned long timeoutUs = 5000000UL;
 
-// Variables
-int readings;
-int before;
-int current;
-unsigned long mills; 
-int secs; 
-int totalSecs; 
-int mins; 
-int hours; 
-int totalMins;
-unsigned long microsInContext;
-unsigned long microsElapsed;
-int timesMicrosElapsed;
-int yolo = 0;
-bool initialReadIf = false;
-int initRead;
-unsigned long initTime;
-const int maxEnv = 1024;
-unsigned long betweenEvents;
-unsigned long timeHappened[maxEnv];
-int levelItsAt[maxEnv];
-int tarEnv = 20;
-bool thecaptured = true;
-const char* reasonStop = "NONE";
-unsigned long sTime = 0;
-unsigned long timeoutTime = 5000000UL;
-unsigned long timeoutSecs = timeoutTime / 1000000UL;
+// Per-capture state (initial sample is stored separately from transitions)
+uint8_t initialLevel = 0;
+uint8_t lastLevel = 0;
+unsigned long initialTime = 0;
+unsigned long endTime = 0;
+bool capturing = false;
+const char* stopReason = "NONE";
 
-// --- Human-readable print helpers (centralized) ---
-void printValues(){
-    Serial.printf("Current Values Set:\n\t Max Transitions: %d\n\t Target No. of transitions: %d\n\t Time till Timeout: %lu secs\n", maxEnv, tarEnv, timeoutSecs);
+// Line buffer for idle serial commands
+char line[32];
+
+// --- Serial command parsing helpers (idle only) ---
+
+// Reads one newline-terminated command into `line`.
+// Only called while idle because readBytesUntil() can wait up to 1 second.
+void readLine() {
+    size_t length = Serial.readBytesUntil('\n', line, sizeof(line) - 1);
+    if (length > 0 && line[length - 1] == '\r') {
+        length--; // strip Windows CRLF carriage return
+    }
+    line[length] = '\0';
 }
 
-void printMenu(){
-    Serial.println("Commands:\n\t s = Start Program\n\t x = Stop Program\n\t p = Print Stored Transitions\n\t n<count> = Set target number of transitions\n\t t<count> = Set time till timeout in seconds\n\t v = Show Current Values\n\t c = Print CSV");
+// Parses a base-10 integer from `text`.
+// Returns -1 (never a valid setting) if there are no digits or extra characters.
+long parseNumber(const char* text) {
+    char* end = nullptr;
+    long value = strtol(text, &end, 10); // skips leading spaces
+    if (end == text || *end != '\0') {
+        return -1;
+    }
+    return value;
 }
 
-void printPrompt(){
+// --- Serial output helpers ---
+
+void printValues() {
+    Serial.printf(
+        "Current Values Set:\n"
+        "\tMax Transitions: %d\n"
+        "\tTarget Transitions: %d\n"
+        "\tTimeout: %lu secs\n",
+        MAX_EVENTS,
+        targetEvents,
+        timeoutUs / 1000000UL
+    );
+}
+
+void printMenu() {
+    Serial.println(
+        "Commands:\n"
+        "\ts = Start capture\n"
+        "\tx = Stop capture early\n"
+        "\tp = Print captured transitions (human-readable)\n"
+        "\tc = Export capture as CSV\n"
+        "\tn<count> = Set target transitions (1..1024)\n"
+        "\tt<secs> = Set capture timeout in seconds (1..3600)\n"
+        "\tv = Show current values\n"
+        "\th = Show command list"
+    );
+}
+
+void printPrompt() {
     Serial.println("Awaiting Command... Type h to get cmd list.");
 }
 
-void printInvalid(){
-    Serial.println("Error!! Invalid number!");
+void printCapture() {
+    unsigned long durationUs = endTime - initialTime;
+    Serial.printf(
+        "Initial level: %u, Initial time: %lu us, End time: %lu us, "
+        "Duration: %lu us, Transitions: %d\n",
+        initialLevel,
+        initialTime,
+        endTime,
+        durationUs,
+        eventCount
+    );
+
+    if (eventCount > 0) {
+        Serial.printf(
+            "  [0] level: %u, time: %lu us\n",
+            eventLevels[0],
+            eventTimes[0]
+        );
+    }
+
+    for (int i = 1; i < eventCount; i++) {
+        unsigned long deltaUs = eventTimes[i] - eventTimes[i - 1];
+        Serial.printf(
+            "  [%d] level: %u, time: %lu us, delta: %lu us\n",
+            i,
+            eventLevels[i],
+            eventTimes[i],
+            deltaUs
+        );
+    }
+
+    Serial.printf("Stop reason: %s\n", stopReason);
+}
+
+void printCSV() {
+    Serial.printf("# initial_level,%u\n", initialLevel);
+    Serial.printf("# initial_time_us,%lu\n", initialTime);
+    Serial.printf("# end_time_us,%lu\n", endTime);
+    Serial.printf("# transitions,%d\n", eventCount);
+    Serial.printf("# stop_reason,%s\n", stopReason);
+    Serial.println("index,level,time_us");
+
+    for (int i = 0; i < eventCount; i++) {
+        Serial.printf("%d,%u,%lu\n", i, eventLevels[i], eventTimes[i]);
+    }
+
+    Serial.println("# END_CSV");
+}
+
+// --- Capture lifecycle ---
+
+void startCapture() {
+    Serial.println("Capturing...");
+    Serial.flush(); // finish serial output before timing starts
+
+    eventCount = 0;
+    stopReason = "NONE";
+    initialLevel = (uint8_t)digitalRead(INPUT_PIN);
+    initialTime = micros();
+    endTime = initialTime;
+    lastLevel = initialLevel;
+    capturing = true;
+}
+
+void stopCapture(const char* reason, unsigned long endMicros) {
+    endTime = endMicros;
+    stopReason = reason;
+    capturing = false;
+    Serial.printf("Capture stopped: %s\n", stopReason);
     printPrompt();
 }
 
-void printTing(){
-    Serial.printf("Initial reading: %d, Initial Time: %lu, Transitions: %d\n", initRead, initTime, yolo);
-    if (yolo > 0){
-        Serial.printf("reading: %d, time(micros): %lu \n", levelItsAt[0], timeHappened[0]);
+// Runs once per loop() while capturing. Keep this path minimal and print-free:
+// any slow work here increases polling interval and risks missing fast edges.
+void pollCapture() {
+    uint8_t level = (uint8_t)digitalRead(INPUT_PIN);
+    unsigned long now = micros(); // timestamp right after sampling the pin
+
+    if (level != lastLevel) {
+        eventLevels[eventCount] = level;
+        eventTimes[eventCount] = now;
+        eventCount++;
+        lastLevel = level;
     }
 
-    for(int c = 1; c < yolo; c++) {
-        betweenEvents = timeHappened[c] - timeHappened[c - 1];
-        Serial.printf("reading: %d, time(micros): %lu Time between last event:%lu \n", levelItsAt[c], timeHappened[c], betweenEvents);
+    if (eventCount >= targetEvents) {
+        stopCapture("DONE", now);
+    } else if (now - initialTime >= timeoutUs) { // unsigned subtraction is rollover-safe
+        stopCapture("TIMEOUT", now);
     }
-
-    Serial.printf("Reason for Stop: %s\n", reasonStop);
 }
 
-void printCSV(){
-    Serial.printf("# init_reading,%d\n# init_time_us,%lu\n# transitions,%d\n# stop_reason,%s\n# time_units,micros\n", initRead, initTime, yolo, reasonStop);
-    Serial.printf("index,level,time\n");
+// --- Command handling (idle) ---
 
-    for(int d = 0; d < yolo; d++) {
-        Serial.printf("%d,%d,%lu\n", d, levelItsAt[d], timeHappened[d]);
+void handleCommand() {
+    readLine();
+    if (line[0] == '\0') {
+        return; // ignore blank lines (including leftover \r\n after 'x')
     }
 
-    Serial.printf("#END_CSV\n");
+    char cmd = line[0];
+    bool takesNumber = (cmd == 'n' || cmd == 't');
+    if (!takesNumber && line[1] != '\0') {
+        Serial.println("Error: unknown command");
+        printPrompt();
+        return;
+    }
 
+    switch (cmd) {
+        case 's': {
+            startCapture();
+            break;
+        }
+        case 'x': {
+            // Not an error: a capture can finish just before 'x' arrives.
+            Serial.println("Not capturing.");
+            printPrompt();
+            break;
+        }
+        case 'p': {
+            printCapture();
+            printPrompt();
+            break;
+        }
+        case 'c': {
+            printCSV();
+            printPrompt();
+            break;
+        }
+        case 'n': {
+            long value = parseNumber(line + 1);
+            if (value >= 1 && value <= MAX_EVENTS) {
+                targetEvents = (int)value;
+                Serial.printf("Set target transitions to %d.\n", targetEvents);
+            } else {
+                Serial.printf("Error: target transitions must be 1..%d.\n", MAX_EVENTS);
+            }
+            printPrompt();
+            break;
+        }
+        case 't': {
+            long value = parseNumber(line + 1);
+            if (value >= MIN_TIMEOUT_SECS && value <= MAX_TIMEOUT_SECS) {
+                timeoutUs = (unsigned long)value * 1000000UL;
+                Serial.printf("Set timeout to %ld secs.\n", value);
+            } else {
+                Serial.printf(
+                    "Error: timeout must be %ld..%ld secs.\n",
+                    MIN_TIMEOUT_SECS,
+                    MAX_TIMEOUT_SECS
+                );
+            }
+            printPrompt();
+            break;
+        }
+        case 'v': {
+            printValues();
+            printPrompt();
+            break;
+        }
+        case 'h': {
+            printMenu();
+            printPrompt();
+            break;
+        }
+        default: {
+            Serial.println("Error: unknown command");
+            printPrompt();
+            break;
+        }
+    }
 }
 
-void setup(){
-    pinMode(inputPin, INPUT);
-    Serial.begin(115200);
-    Serial.printf("Ready unc!\n");
+void setup() {
+    pinMode(INPUT_PIN, INPUT);
+    Serial.begin(SERIAL_BAUD);
+    Serial.println("ESP32 Logic Analyzer Ready!");
     printValues();
     printMenu();
+    printPrompt();
 }
 
-void timing(){
-
-    mills = millis();
-
-    if (micros() < 1000000) {
-        microsInContext = micros();
-    } else {
-        microsInContext = micros() % 1000000;
-    }
-
-    totalSecs = micros() / 1000000;
-
-    if (totalSecs > 0 && totalSecs < 60){
-        secs = totalSecs;
-    } else if (totalSecs >= 60 && totalSecs < 3600){
-        secs = totalSecs % 60;
-        mins = totalSecs / 60;
-    } else {
-        secs = totalSecs % 60;
-        totalMins = totalSecs / 60;
-        mins = totalMins % 60;
-        hours = totalSecs / 3600;
-    }
-    
-}
-
-void capture(){
-    before = current;
-    readings = digitalRead(inputPin);
-
-    if (initialReadIf == false){
-        initTime = micros();
-        initRead = readings;
-        before = readings;
-        current = readings;
-        initialReadIf = true;
-    }
-
-    current = readings;
-
-    if (current != before) {
-        levelItsAt[yolo] = readings;
-        timeHappened[yolo] = micros();
-        yolo++;
-        //Serial.printf("%d,%d,%02d:%02d:%02d:%04lu\n", inputPin, readings, hours, mins, secs, millsInContext);
-    } 
-}
-
-void isCapturing(){
-    if (micros() - sTime >= timeoutTime){
-        reasonStop = "TIMEOUT";
-        thecaptured = true;
-        Serial.print("Timed out! ");
-        printPrompt();
-        return;
-    }
-    
-    if (yolo < tarEnv){
-        capture();
-    } else if(yolo >= tarEnv){
-        reasonStop = "DONE";
-        thecaptured = true;
-        Serial.print("Done! ");
-        printPrompt();
-    }
-}
-
-void takeinSerial(){
-    if (Serial.available() == 0){
-        return;
-    }
-
-    char ting = Serial.read();
-    
-    if (thecaptured == true){
-        switch (ting) {
-            case 's':{
-                Serial.println("Capturing...\n");
-                yolo = 0;
-                initialReadIf = false;
-                sTime = micros();
-                thecaptured = false;
-                reasonStop = "NONE";
-                break;
-            }
-            case 'p':{
-                printTing();
-                Serial.print("Printed! ");
-                printPrompt();
-                break;
-            }
-            case 'n':{
-                int newTar = Serial.parseInt();
-                if (newTar >= 1 && newTar <= maxEnv) {
-                    tarEnv = newTar;
-                    Serial.printf("Set no. of transitions to %d! ", newTar);
-                    printPrompt();
-                } else {
-                    printInvalid();
-                }
-                break;
-            }
-            case 't':{
-                int newTimeoutTime = Serial.parseInt();
-                if (newTimeoutTime >= 1 && newTimeoutTime <= 3600) {
-                    timeoutTime = newTimeoutTime * 1000000UL;
-                    timeoutSecs = timeoutTime / 1000000UL;
-                    Serial.printf("Set Timeout Time to %lu secs! ", timeoutSecs);
-                    printPrompt();
-                } else {
-                    printInvalid();
-                }
-                break;
-            }
-            case 'v':{
-                printValues();
-                printPrompt();
-                break;
-            }
-            case 'c':{
-                printCSV();
-                printPrompt();
-                break;
-            }
-            case 'h':{
-                printMenu();
-                printPrompt();
-                break;
-            }
+void loop() {
+    if (capturing) {
+        if (Serial.available() > 0 && Serial.read() == 'x') {
+            stopCapture("STOPPED", micros());
         }
-    } else {
-        switch (ting) {
-            case 'x':{
-                reasonStop = "STOPPED";
-                thecaptured = true;
-                Serial.print("Stopped program. ");
-                printPrompt();
-                break;
-            }
-            default:
-                break;
+        if (capturing) {
+            pollCapture();
         }
+    } else if (Serial.available() > 0) {
+        handleCommand();
     }
 }
-
-void loop(){
-    takeinSerial();
-    if(thecaptured == false){
-        isCapturing();
-    }
-}
-
