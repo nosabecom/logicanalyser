@@ -1,4 +1,4 @@
-"""Milestone 2 automated capture runner and analyzer.
+"""Automated square-wave and pulse-width hardware validation runner.
 
 Talks to the Freenove ESP32-WROVER analyzer (COM10) and ELEGOO Arduino Uno R3
 Timer1 burst generator (COM8), runs:
@@ -469,8 +469,8 @@ def print_tables(
     square_summary: dict[str, Any],
     pulse_summary: dict[str, Any],
 ) -> None:
-    """Print human-readable Milestone 2 summary tables."""
-    print("\n=== MILESTONE 2 SUMMARY: SQUARE WAVES ===")
+    """Print human-readable square-wave and pulse-width summary tables."""
+    print("\n=== SUMMARY: SQUARE WAVES ===")
     print(
         f"{'Cond':<8} {'Pass':<7} {'Nom(us)':>8} {'Med(us)':>8} "
         f"{'Min..Max':>13} {'ErrMed':>7} {'ErrP95':>7} {'ErrMax':>7}"
@@ -485,7 +485,7 @@ def print_tables(
             f"{str(data['worst_err_us']):>7}"
         )
 
-    print("\n=== MILESTONE 2 SUMMARY: 50 us PULSE-WIDTH POLARITY ===")
+    print("\n=== SUMMARY: 50 us PULSE-WIDTH POLARITY ===")
     print(
         f"{'Cond':<16} {'Pass':<7} {'Idle':>4} {'Med(us)':>8} "
         f"{'Min..Max':>11} {'ErrMed':>7} {'ErrP95':>7} {'ErrMax':>7}"
@@ -546,9 +546,9 @@ def run_gauntlet(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    """Parse CLI arguments and launch the Milestone 2 validation gauntlet."""
+    """Parse CLI arguments and launch the hardware validation gauntlet."""
     parser = argparse.ArgumentParser(
-        description="Run Milestone 2 ESP32 + Uno validation gauntlet."
+        description="Run ESP32 + Uno square-wave and pulse-width validation gauntlet."
     )
     parser.add_argument(
         "--esp", default=ESP32_PORT, help="ESP32 COM port (default: COM10)"
@@ -576,7 +576,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--out",
-        default="output/milestone2",
+        default="output/square_wave",
         help="Output folder for raw captures",
     )
     run_gauntlet(parser.parse_args())

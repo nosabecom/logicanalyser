@@ -35,7 +35,7 @@ Independent-source performance measurements, CSV export, UART decoding, addition
 - A Freenove ESP32-WROVER development board, as used in the FNK0047 kit.
 - A USB cable that supports data and fits the board.
 - A computer with an available USB port.
-- A jumper wire for the GPIO14-to-GPIO32 loopback check (or GND / 3V3 steady-level checks on GPIO32). An independent 3.3 V-safe signal source is needed for Milestone 2 performance measurements.
+- A jumper wire for the GPIO14-to-GPIO32 loopback check (or GND / 3V3 steady-level checks on GPIO32). An independent 3.3 V-safe signal source is needed for external performance measurements.
 
 The prototype stores its firmware in the ESP32's built-in flash. An SD card is not required.
 
